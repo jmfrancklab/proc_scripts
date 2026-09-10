@@ -74,3 +74,15 @@ The April exponential snapshot also has concrete unfinished connections in the r
 - Its automatic bounds call does not forward its `echo_like` flag, so ordinary-FID integration still requests the default echo locator despite the detector's new bypass option.
 
 These findings come from reading the pinned source and history, not executing the old branches. They prevent treating `fixing_herm` as an already validated replacement. The remaining scientific question is whether coarse exponential localization improves automatic window selection enough to retain; connecting the early envelope fit to processing is a separate, unfinished decision.
+
+
+<!-- TODO ☐:  
+(address in new / forward looking section)
+returning to the formula for the echo centering,
+which I understand currently looks like:
+$$R(\tau)=\frac{\left|e_\tau \star |s|\right|}{\sqrt{e_\tau^2 \star h}},
+\qquad
+e_\tau(t)=e^{-\pi\lambda|t-\tau|}$$
+I would specifically propose that using the folded normal (e'_tau) in place of the current e_tau should work better.
+I need to know where the sqrt in the denominator (which appears to be in the code, and may or may not be mentioned in the notes) comes from. As I understand it, in the e_tau^2 \star h, this is equivalent to what we would expect from (e_tau) \star (e_tau * h) (due to the unique properties of the heaviside function, h). Therefore, the term (e_tau \star s)/(e_tau^2 \star h) would actually be justified, while the sqrt is probably a hack that's really just approximating the folded normal. Please review the notes to comment on this.
+-->
