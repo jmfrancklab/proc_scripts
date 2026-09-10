@@ -1,58 +1,76 @@
 # Notes on `fixing_herm` and `fixing_herm_noexp`
 
-## Branch-history caveat
+## Historical scope
 
-I looked at the current remote tips, since my local branches are stale:
+This comparison concerns the branches **before Atahan Garip began working on them**:
 
-- `origin/fixing_herm`: `090589d6` (2026-08-28); local tip `335717fd` (2025-04-18)
-- `origin/fixing_herm_noexp`: `8e6b797d` (2026-08-28); local tip `d0dc8267` (2025-04-01)
+- `fixing_herm`: `335717fd` (John Franck, April 18, 2025).
+- `fixing_herm_noexp`: `d0dc8267` (John Franck, April 1, 2025).
 
-The two branches share the initial work through `79fe6061` and then split. `fixing_herm` subsequently merged current `master`, whereas `fixing_herm_noexp` did not, so a whole-tree diff makes them look much more different than they really are.
+These are the local branch tips. The later remote commits, including the 2026 merge of `master`, defensive checks, synthetic tests, and scalar compatibility fixes, are outside this comparison. The last shared ancestor is `79fe6061`, reached through merges from `fixing_herm` into `fixing_herm_noexp`; the history includes exchanges between the branches rather than a single clean split.
 
-## My current reading of the work
+## Why choosing a frequency window matters
 
-### 1. How central is choosing a frequency window?
+Automatic signal-window selection is a central subject of this work. It supplies both the frequency region used to estimate phase/echo timing and the region ultimately integrated:
 
-It is central—arguably the main subject of these branches. Most of the substantial changes are not to the Hermitian cost function itself, but to the automatic determination of the frequency range containing the signal (`find_peakrange`, later renamed `det_inh_bounds`). The work tries to make this range reliable despite a displaced echo, shaped noise from a digital filter, low SNR, isolated spikes, or a peak broken into several nearby threshold crossings.
+- `fid_from_echo` takes an expanded frequency slice before transforming to time and running the Hermitian test. A narrower slice establishes the signal sign/zeroth-order phase.
+<!-- TODO ☐:  here, you have to distinguish between zeroth-order phase and hermitian test for first-order phase -->
+- `rough_table_of_integrals` uses the narrow window for phase estimation and the final integral, and an expanded window for pathway selection and rough alignment.
+<!-- TODO ☐:  the following doesn't make sense -- "the integration routine is intended..." I think what you're saying is that the end user is supposed to run the integration routine and/or the rough table of integrals, and that that routine is responsible for (1) determining the frequency bounds (2) slicing and passing the slice to hermitian test (3) zeroth order phasing, etc.  Actually -- in either case, use this last bullet to clarify this -- where is the end-user expected to go for the routine that orchestrates all of these? (use process ep, or process ir, etc, as examples of a "final" processing script example vs. the hermitian test examples and such, which are lower level examples)  -->
+- For echoes, the integration routine is intended to pass its bounds into `fid_from_echo`, keeping the two stages consistent. The exponential branch has an unfinished keyword rename in this connection, described below.
 
-The detected center and half-width are used in several ways:
+The window excludes out-of-band noise from phase and alignment estimates and defines which frequencies contribute to the integral, including for ordinary FIDs. That role predates these branches; their purpose is to improve its reliability, especially when the initial time origin gives a poor estimate of the echo center.
 
-- `fid_from_echo` first takes a relatively wide frequency slice before transforming to the time domain and running the Hermitian test. It also uses a narrower range to establish the signal sign/zeroth-order phase. This keeps out-of-band noise and other features from corrupting the echo-centering and phasing calculation.
-- `rough_table_of_integrals` uses the narrow range to determine the overall phase/sign and as the final frequency interval that is actually integrated. An expanded version is used for pathway selection and rough alignment.
-- When `rough_table_of_integrals` is processing echo-like data, it passes the already determined bounds into `fid_from_echo`, so the same window serves both the Hermitian-processing and integration stages.
+## What was inherited, and what changed?
 
-Thus the window is not merely a private detail of Hermitian phasing. It is also the definition of which spectral points count as signal in the integration workflow, including the non-echo path. The code documents where the range is passed and reused, but the reason it is so important is mostly implicit and scattered among comments: it excludes noise/background from phase estimation and alignment and prevents the final integral from depending on an arbitrary hand-picked slice. I do not see one pre-existing note that explains this complete rationale in one place.
+**Nested thresholding was already in the base code.** Commit `0f7ab496` (June 30, 2023) introduced the selection of low-threshold intervals containing a half-height interval. The pre-branch code also already joined nearby fragments when their gaps were smaller than the widest selected fragment, rejecting more widely separated peaks; that logic appears in `6a02465f` (June 27, 2024). Both commits entered `master` through [PR #76, `jf_review_actual`](https://github.com/jmfrancklab/proc_scripts/pull/76), merged as `5a69cf75` on July 18, 2024. This is shared ancestry with branches such as `Ret_freq_slice` and `Use_rough_table`, not a new algorithm introduced by the two branches under discussion.
 
-### 2. What is specifically being improved?
+The March–April 2025 work builds on that algorithm:
 
-Both branches build an FID-side magnitude spectrum, smooth and baseline it, and use nested thresholds to find the signal-bearing range. The nested thresholds are intended to ignore isolated spikes while still joining nearby fragments of one broad peak. Before doing this, a stored digital filter is undone on a copy so its shaped noise does not bias the result. There are also better diagnostics and amplitude-weighted zeroth-order phasing, so many low-amplitude points do not overwhelm the strong signal in the covariance phase estimate.
+- `96bdc796` adds a third, lower threshold (default 3%, below the existing 50% and 10% levels), a configurable smoothing width, averaged baseline regions, first-point half weighting for the FID transform, and the first sliding-exponential experiment. Both historical branch tips contain this commit; `fix_proc_fir` also contains it, but `master` does not in the inspected history.
+- `8dc46ae9` adds receiver-response compensation to the no-exp detector; `ec92a0e1` brings the same operation into the exponential branch. Both historical tips therefore have it.
+- Weighted zeroth-order phase estimation appears in `fb983857` on the no-exp branch and `b9218a55` on the exponential branch. Both default to amplitude weighting, reducing the influence of weak points in the covariance phase estimate.
+<!-- TODO ☐:  why are the following called "guess"?? (refer read-only to the notes in ~/notebook/inprocess if you need to to figure out the answers -- in those notes standard latex followed by empty lines are unfulfilled plans, while ones followed by \o are filled out.  You can use the notes not only here, but to help explain other things  -->
+- The exponential branch later distinguishes `inh_guess` (the width used for echo localization) from `hom_guess` (spectral smoothing), renames `find_peakrange`/`peakrange` to `det_inh_bounds`/`inh_bounds`, and adds `echo_like=False`. Commit `c4611da5` also attempts to simplify the threshold chain and subtract the smoothing width from the detected full width.
 
-The branches differ mainly in how they decide where the FID side begins.
+These are intended improvements, not evidence that the April exponential snapshot is fully working.
 
-`fixing_herm_noexp` is the simpler/control version. Commit `6dcbf7a4` removes the experimental exponential echo locator. `find_peakrange` simply treats the acquisition origin as time zero, retains the nonnegative-time side, and transforms that to obtain the spectrum used for bounds. The existing `hermitian_function_test` later supplies the precise echo time inside `fid_from_echo`. This preserves the older API (`find_peakrange`, `frq_half`, and the `peakrange` property) and appears to have provided a working fallback while the exponential method was uncertain.
+## What is the digital filter?
 
-`fixing_herm` is the more ambitious version. It renames the operation to `det_inh_bounds`, stores `inh_bounds`, distinguishes the guessed inhomogeneous width from the smoothing width, and adds `echo_like=False` for ordinary FIDs. The old `find_peakrange` entry point deliberately raises an obsolescence error. Recent commits add much more defensive handling and synthetic tests for noise, spikes, fragmented or multiple peaks, digital filtering, physical units, plotting, and ordinary FIDs.
+**Yes: this is the sinc receiver response discussed in the Guinness paper.** Its receiver characterization identifies a sinc-shaped amplitude response consistent with boxcar averaging during receiver oversampling. See [Guinness, Beaton, and Franck, §IV.2.C–D and §S6.1](https://arxiv.org/html/2403.03943v2). The supplemental preprocessing code contains the same `dig_filter` expression as this repository.
 
-### 3. What role does the sliding exponential decay play?
 
-The template is actually a symmetric decaying exponential, approximately `exp(-pi * width * abs(t))`. Early commits experimented first with explicitly sliding this template and then with doing the same operation as a Fourier-domain correlation. In the current `fixing_herm` tip this has become the separate `find_exponential_echo_center` function.
+<!-- TODO ☐:  what you say below is just incorrect.  The digital filter is applied in realtime on an FPGA -- it is NOT imposed by software!!!, and while "undoing" may not be the most optimal choice of wording "undoing the digital filter" is certainly closer to  reality than your obtuse jibber jabber here -->
 
-Its job is to obtain a **coarse echo center before choosing the frequency window**. `det_inh_bounds` shifts a working copy to this estimated center, retains the decaying side as an FID, and uses that FID to estimate the inhomogeneous spectral bounds. This avoids constructing the bound-detection spectrum from the wrong part of a displaced echo.
+Specifically, `proc_spincore_generalproc_v1` in `load_data.py` stores `dig_filter = np.sinc(f / SW)` and divides the spectrum by it to correct the receiver's amplitude response. Here NumPy's normalized sinc is `sin(pi*x)/(pi*x)` and `SW` is in Hz. The bound detector **multiplies a copy by the stored response**, undoing that earlier division so that its noise baseline is flatter. Calling this “undoing the digital filter” was imprecise: it undoes the software receiver-response correction for window detection. The corrected processing data remain intact. This operation does not guarantee removal of every source of colored noise.
 
-It does not replace the Hermitian test. The Hermitian symmetry cost still supplies the final timing correction used by `fid_from_echo`; the exponential result is mainly an upstream aid to making the frequency window. It is therefore indirectly important to both phasing and integration whenever automatic bounds are used. It is not mathematically essential—the no-exp branch exists precisely as a working alternative—but it is operationally required by the default `echo_like=True` path in `fixing_herm` and can reject processing when it cannot find a credible interior center. `echo_like=False` bypasses it.
+## What role does the sliding exponential play?
 
-The August 2026 version normalizes the correlation by available template-overlap energy and rejects boundary maxima, insufficient overlap, non-finite data, and acquisitions too short to leave a usable decay. This is meant to prevent the template from reporting a false center near an acquisition boundary. One slightly unfinished-looking detail is that when explicit frequency bounds are supplied directly to `fid_from_echo`, it computes and stores an exponential `echo_center` but does not otherwise use that value in the subsequent Hermitian calculation.
+It estimates a **coarse echo center before frequency-window selection**. In `fixing_herm`, `det_inh_bounds` correlates the magnitude time envelope with `exp(-pi * inh_guess * abs(t))`, shifts a working copy to the estimated center, and takes its nonnegative-time side to build the spectrum used for bounds. The Hermitian test still determines the final echo timing in `fid_from_echo`.
 
-### 4. Was `fit_envelope` moved earlier in processing?
+The April 2025 implementation is inline in `det_inh_bounds`; there is no separate `find_exponential_echo_center` function yet. It already divides the correlation by an overlap denominator constructed from the squared exponential and a step function, restricts the denominator to values above 1% of its maximum, and rejects estimated centers at or below 0.5 ms. Those experimental choices should be distinguished from the later 2026 validation work.
 
-Yes. Historically, `fit_envelope` was used after `fid_from_echo` had centered/phased the echo, and its fitted linewidth was then used for matched filtering or Lorentzian-to-Gaussian apodization/alignment. At the branch point, the function still existed and was exported, but the then-current `rough_table_of_integrals` did not call it.
+`fixing_herm_noexp` removes the locator in `6dcbf7a4` and uses the existing time axis to slice at `t >= 0`. It does **not** reset the acquisition start to zero: preprocessing may already have subtracted the experimental `tau`. Its bounds therefore rely on that existing time-origin estimate, with precise Hermitian centering following afterward. The commit message, “examples work,” supports interpreting this branch as a working fallback at the time, although no historical examples were rerun for this review.
 
-Commit `c7306787` adds a call near the beginning of `rough_table_of_integrals`: immediately after determining the frequency range, but before pathway selection, zeroth-order phasing, Hermitian centering, and integration. This confirms my recollection that the fit was being tried at an earlier processing stage.
+## Was `fit_envelope` moved earlier, and does it affect processing?
 
-However, in this branch version the returned linewidth is ignored. The call fits and plots the envelope but does not feed the result into the exponential locator, frequency-window detector, phasing, alignment, apodization, or final integral. It is therefore effectively an early diagnostic (with the possibility of raising a fit error), not yet an active processing correction. `fixing_herm` retains this early call; `fixing_herm_noexp` removes it in `6dcbf7a4` along with the first exponential experiment. The fitted envelope and the sliding exponential correlation are consequently separate ideas in the code as it stands.
+**An early call was added, but its fitted linewidth is not used by that call's processing workflow.** Commit `c7306787` inserts `fit_envelope` into `rough_table_of_integrals` immediately after bounds selection and before pathway selection, phase correction, Hermitian centering, and integration. `fixing_herm` retains it; `fixing_herm_noexp` removes it in `6dcbf7a4`.
 
-## Overall interpretation
+<!-- TODO ☐:  the following two paragraphs are too verbose -- see the earlier comment about the notes, and use them to figure out the intention here -->
+The distinction is between running a fit and applying its result. The routine transforms `s` to time, calls `fit_envelope(s, fl=fl)` without assigning its return value, and transforms back. `fit_envelope` fits a separate magnitude envelope and returns `lambda_L`; it does not apply an apodization or timing correction to `s`. Even its plotted `L2G(...)` curve is only plotted. Thus the fit executes and supplies diagnostics, but the estimated linewidth does not determine the window, exponential template, alignment, or integral. It can still interrupt processing if the fit fails.
 
-These do not look like two independent features intended to survive separately. `fixing_herm_noexp` appears to be the stable fallback/control, while `fixing_herm` develops a preliminary exponential echo locator so that the shared frequency-window logic works for displaced and difficult echoes. Much of the generally useful no-exp hardening—weighted phase estimation, digital-filter compensation, robust thresholds, and unit-safe scalar handling—has since appeared independently in `fixing_herm`.
+This does **not** mean envelope fitting was never used for processing. Earlier nutation code, for example `b3e6d737`, calls it after `fid_from_echo` and uses the returned `lambda_L` for exponential weighting and correlation alignment. In the tracked Python files at `335717fd`, however, the early integration call is the only call site besides the function definition. The accurate description is an experiment with fitting earlier, without yet connecting that early fit to downstream parameters. The sliding exponential uses the supplied `inh_guess`, not the fitted linewidth.
 
-The remaining real design decision is whether exponential pre-localization should be a required part of automatic bound detection for echo-like data, optional/fallback behavior, or omitted. The current `fixing_herm` tip has the newer tests and is synchronized with `master`, so it is the more natural structural destination if this is resumed. Integration should be selective rather than a blind merge of `fixing_herm_noexp`, since that branch preserves the old API and an old snapshot of the rest of the repository.
+## State of the historical work
+
+<!-- TODO ☐:  it's not clear to me what this last section is adding.  Certainly, the function renames are certainly good, and something we want, but I think you need to spend some time reading the notes to figure out the intention here.  -->
+
+The branches explore the same processing problem, with the no-exp version retaining the simpler time-origin assumption and the exponential version attempting preliminary echo localization and a clearer bounds API. The shared thresholding foundation and receiver-response compensation should be separated from that experimental locator when evaluating the work.
+
+The April exponential snapshot also has concrete unfinished connections in the reviewed paths:
+
+- `det_inh_bounds` computes `narrow_ranges` but calls `filter_ranges(wide_ranges, peakrange)` before assigning `peakrange`, which would raise an `UnboundLocalError` if reached.
+- `rough_table_of_integrals` passes `frq_half=...` to `fid_from_echo`, whose parameter has been renamed `half_range`.
+- Its automatic bounds call does not forward its `echo_like` flag, so ordinary-FID integration still requests the default echo locator despite the detector's new bypass option.
+
+These findings come from reading the pinned source and history, not executing the old branches. They prevent treating `fixing_herm` as an already validated replacement. The remaining scientific question is whether coarse exponential localization improves automatic window selection enough to retain; connecting the early envelope fit to processing is a separate, unfinished decision.
