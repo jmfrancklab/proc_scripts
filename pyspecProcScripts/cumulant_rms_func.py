@@ -51,7 +51,7 @@ def cumulant_rms(
     axis is sampled more densely.  Very coarse sampling replaces curved
     portions of the path by chords and can therefore underestimate its
     length.  In particular, the intentionally coarse five-spectrum case in
-    :ref:`sphx_glr_auto_examples_cumulant_sampling.py` is about 8 percent
+    :ref:`sphx_glr_auto_examples_cumulant_sampling.py` is about 5--6 percent
     below the densely sampled result.  This is sampling discretization, not a
     dependence of the physical units on the number of spectra: the cumulant
     remains dimensionless.
@@ -63,12 +63,21 @@ def cumulant_rms(
 
     Noise adds to every step, so that, left in, it makes the cumulant grow
     whenever spectra are acquired, even while the spectrum does not change.
-    It is removed in two steps.
-    First, :func:`svd_denoise` gives denoised spectra :math:`c_k`.
-    Second, since the length of a noisy step is biased upward (a folded,
-    or noncentral chi, variable), each step of the normalized denoised
-    spectra is instead projected onto the direction in which they change
-    across it,
+    First, :func:`svd_denoise` gives denoised spectra :math:`c_k`, which
+    retain only the noise along the kept components, with energy
+    :math:`E_{noise}` per spectrum.
+    Then, steps well above that noise
+    (:math:`\Delta_k^2>4\cdot 2N_k^2E_{noise}`, with :math:`N_k` the
+    normalization of :math:`c_k`) use
+
+    .. math::
+
+      \Delta'_k = \sqrt{\Delta_k^2-2N_k^2E_{noise}}.
+
+    Closer to the noise, this is biased upward (the length of a noisy step
+    is a folded, or noncentral chi, variable), so the step is instead
+    projected onto the direction in which the normalized denoised spectra
+    change across it,
 
     .. math::
 
@@ -99,7 +108,7 @@ def cumulant_rms(
         do not use it for analysis.
     """
     if subtract_noise:
-        d = svd_denoise(d.real, indirect_dim, direct_dim, noise_fraction)
+        d, E_noise = svd_denoise(d.real, indirect_dim, direct_dim, noise_fraction)
     spectrum_rms = (
         d.real.run(lambda x: abs(x) ** 2).mean(direct_dim).run(np.sqrt)
     )
@@ -108,7 +117,9 @@ def cumulant_rms(
     steps = (d.real / spectrum_rms).run(np.diff, indirect_dim)[
         indirect_dim, :-1
     ]
+    steps_squared = (steps**2).mean(direct_dim)
     if subtract_noise:
+        noise_term = 2 * E_noise / spectrum_rms[indirect_dim, :-1] ** 2
         # t_k: the sum of each step and its two neighbours; the first and
         # last steps, which lack a neighbour, use their own direction
         direction = steps.C.run(
@@ -117,10 +128,15 @@ def cumulant_rms(
         )
         direction[indirect_dim, 0] = steps[indirect_dim, 0]
         direction[indirect_dim, -1] = steps[indirect_dim, -1]
-        step_sizes = (steps * direction).mean(direct_dim) / (
+        projected = (steps * direction).mean(direct_dim) / (
             direction**2
         ).mean(direct_dim).run(np.sqrt)
+        step_sizes = (steps_squared - noise_term).run(
+            lambda x: np.sqrt(np.clip(x, 0, None))
+        ) * (steps_squared > 4 * noise_term) + projected * (
+            steps_squared <= 4 * noise_term
+        )
     else:
-        step_sizes = steps.run(lambda x: abs(x) ** 2).mean(direct_dim).run(np.sqrt)
+        step_sizes = steps_squared.run(np.sqrt)
     cumulant = step_sizes.run(np.cumsum, indirect_dim)
     return cumulant
