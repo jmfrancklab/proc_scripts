@@ -112,44 +112,51 @@ NOISY_COUNT = 100
 SNR = 10  # peak signal / noise standard deviation
 
 
-def paused_noisy_transition(pause, rng):
+def paused_noisy_transition(pause):
     """The same transition, with ``NOISY_COUNT`` spectra, a pause of
     ``pause`` spectra at its midpoint, and noise one tenth of the peak."""
+    field = nddata(FIELD, "$B_0$")
+    field["$B_0$"] = FIELD
     motion = np.linspace(0.0, 1.0, NOISY_COUNT)
-    motion = np.concatenate(
-        [
-            motion[: NOISY_COUNT // 2],
-            np.full(pause, motion[NOISY_COUNT // 2]),
-            motion[NOISY_COUNT // 2 :],
-        ]
+    motion = nddata(
+        np.concatenate(
+            [
+                motion[: NOISY_COUNT // 2],
+                np.full(pause, motion[NOISY_COUNT // 2]),
+                motion[NOISY_COUNT // 2 :],
+            ]
+        ),
+        "spectrum",
     )
-    spectra = np.array(
-        [
-            gaussian_derivative(FIELD, -6.0 * LINEWIDTH + TRAVEL * value)
-            + gaussian_derivative(FIELD, 0.0)
-            + gaussian_derivative(FIELD, 6.0 * LINEWIDTH - TRAVEL * value)
-            for value in motion
-        ]
+    motion["spectrum"] = np.arange(NOISY_COUNT + pause)
+    spectra = (
+        gaussian_derivative(field, -6.0 * LINEWIDTH + TRAVEL * motion)
+        + gaussian_derivative(field, 0.0)
+        + gaussian_derivative(field, 6.0 * LINEWIDTH - TRAVEL * motion)
     )
-    peak = abs(spectra[0]).max()
-    spectra = spectra + peak / SNR * rng.standard_normal(spectra.shape)
-    data = nddata(spectra, ["spectrum", "$B_0$"])
-    data.setaxis("spectrum", np.arange(len(motion))).setaxis("$B_0$", FIELD)
-    return data
+    spectra.add_noise(abs(spectra).max() / SNR)
+    return spectra
 
 
 def test_cumulant_rms_independent_of_pause_with_noise():
     _, clean = spectral_transition(NOISY_COUNT)
     # no noise to subtract from the reference
-    noise_free = cumulant_rms(clean, "motion", subtract_noise=False).data[-1]
-    rng = np.random.default_rng(0)
-    noisy = {pause: paused_noisy_transition(pause, rng) for pause in PAUSE_LENGTHS}
+    noise_free = cumulant_rms(clean, "motion", subtract_noise=False)[
+        "motion", -1
+    ].item()
+    np.random.seed(0)
+    noisy = {pause: paused_noisy_transition(pause) for pause in PAUSE_LENGTHS}
     corrected = np.array(
-        [cumulant_rms(noisy[p], "spectrum").data[-1] for p in PAUSE_LENGTHS]
+        [
+            cumulant_rms(noisy[p], "spectrum")["spectrum", -1].item()
+            for p in PAUSE_LENGTHS
+        ]
     )
     uncorrected = np.array(
         [
-            cumulant_rms(noisy[p], "spectrum", subtract_noise=False).data[-1]
+            cumulant_rms(noisy[p], "spectrum", subtract_noise=False)[
+                "spectrum", -1
+            ].item()
             for p in PAUSE_LENGTHS
         ]
     )

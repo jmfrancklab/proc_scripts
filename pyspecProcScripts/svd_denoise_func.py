@@ -46,12 +46,16 @@ def svd_denoise(d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05):
     """
     m, n = d.shape[indirect_dim], d.shape[direct_dim]
     n_edge = max(int(round(noise_fraction * n)), 2)
-    edge_variances = [
-        ((edge - edge.C.mean(direct_dim)) ** 2).mean(direct_dim).mean(indirect_dim)
-        for edge in (d[direct_dim, :n_edge], d[direct_dim, -n_edge:])
-    ]
     sigma = np.sqrt(
-        (edge_variances[0] + edge_variances[1]).item() / 2 * n_edge / (n_edge - 1)
+        np.mean(
+            [
+                ((edge - edge.C.mean(direct_dim)) ** 2)
+                .mean(direct_dim)
+                .mean(indirect_dim)
+                .item()
+                for edge in (d[direct_dim, :n_edge], d[direct_dim, -n_edge:])
+            ]
+        )
     )
     beta = min(m, n) / max(m, n)
     threshold_per_sigma = np.sqrt(
@@ -62,18 +66,16 @@ def svd_denoise(d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05):
         )
     )
     U, Sigma, Vh = d.svd(indirect_dim, direct_dim)
+    # sigma depends only on the rank r, so once r repeats, sigma has
+    # stopped changing
+    previous_r = None
     for _ in range(100):
         kept = Sigma > threshold_per_sigma * sigma
-        r = int(kept.data.sum())
-        if r == min(m, n):
+        r = kept.C.sum("SV").item()
+        if r in (previous_r, min(m, n)):
             break
-        new_sigma = np.sqrt(
-            (Sigma**2 * (Sigma <= threshold_per_sigma * sigma)).sum("SV").item()
-            / ((m - r) * (n - r))
+        sigma = np.sqrt(
+            (Sigma**2 * ~kept).sum("SV").item() / ((m - r) * (n - r))
         )
-        converged = abs(new_sigma - sigma) < 1e-6 * sigma
-        sigma = new_sigma
-        if converged:
-            break
-    kept = Sigma > threshold_per_sigma * sigma
-    return (U * (Sigma * kept)) @ Vh, kept.data.sum() * sigma**2 / n
+        previous_r = r
+    return (U * (Sigma * kept)) @ Vh, r * sigma**2 / n
