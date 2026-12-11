@@ -82,17 +82,24 @@ axes[0].set(
     ylabel="derivative signal (a.u.)",
     title="First spectrum (SNR 10)",
 )
-for pause in pause_lengths:
+# The uncorrected curves overlap (each just runs longer), so draw them
+# narrower for longer pauses to keep all of them visible.
+for pause, width in zip(pause_lengths, (4.5, 3, 1.8, 0.9)):
     line = axes[1].plot(
-        corrected[pause]["spectrum"], corrected[pause].data, label=f"{pause}"
+        corrected[pause]["spectrum"],
+        corrected[pause].data,
+        alpha=0.5,
+        label=f"{pause}",
     )[0]
     axes[1].plot(
         uncorrected[pause]["spectrum"],
         uncorrected[pause].data,
         "--",
         color=line.get_color(),
+        lw=width,
+        alpha=0.5,
     )
-axes[1].axhline(noise_free.data[-1], color="k", lw=0.8)
+axes[1].axhline(noise_free.data[-1], color="k", lw=0.8, ls="--", alpha=0.5)
 axes[1].set(
     xlabel="spectrum index",
     ylabel="cumulant RMS",
@@ -110,7 +117,7 @@ axes[2].bar(
     x + 0.2, [uncorrected[p].data[-1] for p in pause_lengths], 0.4,
     label="subtract_noise=False",
 )
-axes[2].axhline(noise_free.data[-1], color="k", lw=0.8, label="noise-free")
+axes[2].axhline(noise_free.data[-1], color="k", lw=0.8, ls="--", alpha=0.5, label="noise-free")
 axes[2].set(
     xticks=x,
     xticklabels=labels,

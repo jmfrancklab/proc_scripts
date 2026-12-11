@@ -54,9 +54,11 @@ def test_cumulant_rms_converges_with_transition_sampling():
     relative_errors = np.abs(terminal_values - dense) / dense
     assert np.all(np.diff(relative_errors) <= 0.0)
 
-    # The five-point chord sum is an accepted coarse-sampling limitation.
+    # The five-point estimate is an accepted coarse-sampling limitation: the
+    # chords cut corners, and the direction each step is projected onto
+    # (from its neighbours) spans much of the curved path.
     five_spectrum_deficit = (dense - terminal[5]) / dense
-    assert 0.05 <= five_spectrum_deficit <= 0.07
+    assert 0.07 <= five_spectrum_deficit <= 0.09
     assert abs(terminal[20] - dense) / dense < 0.01
     assert abs(terminal[100] - dense) / dense < 0.001
 

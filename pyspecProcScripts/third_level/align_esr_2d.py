@@ -132,7 +132,12 @@ def align_esr_2d(
     indirect_axis = d.getaxis(indirect_dim)
     n_indirect = d.data.shape[d.dimlabels.index(indirect_dim)]
     cumulant = cumulant_rms(d, indirect_dim, direct_dim)
-    cumulant_data = cumulant.data.real.ravel()
+    # The noise-corrected cumulant can dip slightly where the spectrum does
+    # not change (projected steps average to zero there), but searchsorted
+    # below needs a non-decreasing array.
+    cumulant_data = np.maximum.accumulate(
+        np.clip(cumulant.data.real.ravel(), 0, None)
+    )
     if cumulant_data[-1] == 0:
         cumulant_data = np.linspace(0, 1, len(cumulant_data))
     else:

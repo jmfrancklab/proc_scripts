@@ -17,7 +17,7 @@ effectively non-overlapping.
 Every sampling count includes both endpoints of exactly the same motion.
 
 The five-spectrum estimate is deliberately very coarse and underestimates
-the dense result by about 5--6 percent.
+the dense result by about 8 percent.
 This is a discretization effect, not a change in physical units with the number
 of samples.
 """
