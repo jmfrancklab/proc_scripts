@@ -60,7 +60,7 @@ def paused_transition(pause, noisy=True):
         + gaussian_derivative(6.0 * linewidth - travel * motion)
     )
     if noisy:
-        spectra.add_noise(abs(spectra).max() / snr)
+        spectra.add_noise(lambda x: abs(x).max() / snr)
     return spectra
 
 

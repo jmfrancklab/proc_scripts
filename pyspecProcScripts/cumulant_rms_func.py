@@ -115,22 +115,27 @@ def cumulant_rms(
     cumulant.run(np.diff, indirect_dim)
     cumulant = cumulant[indirect_dim, :-1]
     if subtract_noise:
+        noise_term = 2 * E_noise / spectrum_rms[indirect_dim, :-1] ** 2
+        # steps near the noise take the projection instead of the quadrature
+        # result; .data because a mask along one axis is a plain array
+        near_noise = ((cumulant**2).mean(direct_dim) <= 4 * noise_term).data
         # t_k: each step plus the steps on either side
         projection = cumulant.C
         projection[indirect_dim, 1:] += cumulant[indirect_dim, :-1]
         projection[indirect_dim, :-1] += cumulant[indirect_dim, 1:]
+        projection = projection[indirect_dim, near_noise]
         projection /= (projection**2).mean(direct_dim).run(np.sqrt)
-        projection *= cumulant
+        projection *= cumulant[indirect_dim, near_noise]
         projection.mean(direct_dim)
     cumulant **= 2
     cumulant.mean(direct_dim)
     if subtract_noise:
-        noise_term = 2 * E_noise / spectrum_rms[indirect_dim, :-1] ** 2
-        use_quadrature = cumulant > 4 * noise_term
         cumulant -= noise_term
-        cumulant *= use_quadrature
+        # zeroing first only keeps the (possibly negative) near-noise values
+        # out of the square root
+        cumulant[indirect_dim, near_noise] = 0
         cumulant.run(np.sqrt)
-        cumulant += projection * ~use_quadrature
+        cumulant[indirect_dim, near_noise] = projection
     else:
         cumulant.run(np.sqrt)
     cumulant.run(np.cumsum, indirect_dim)
