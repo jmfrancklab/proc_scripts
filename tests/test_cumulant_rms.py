@@ -105,3 +105,66 @@ def test_cumulant_rms_invariant_to_field_sampling():
     # floating-point noise (see cumulant_rms_func.py for why this differs
     # from the indirect-dimension convergence test above).
     np.testing.assert_allclose(values, values[0], rtol=1e-8, atol=1e-10)
+
+
+PAUSE_LENGTHS = (0, 20, 100, 500)
+NOISY_COUNT = 100
+SNR = 10  # peak signal / noise standard deviation
+
+
+def paused_noisy_transition(pause):
+    """The same transition, with ``NOISY_COUNT`` spectra, a pause of
+    ``pause`` spectra at its midpoint, and noise one tenth of the peak."""
+    field = nddata(FIELD, "$B_0$")
+    field["$B_0$"] = FIELD
+    motion = np.linspace(0.0, 1.0, NOISY_COUNT)
+    motion = nddata(
+        np.concatenate(
+            [
+                motion[: NOISY_COUNT // 2],
+                np.full(pause, motion[NOISY_COUNT // 2]),
+                motion[NOISY_COUNT // 2 :],
+            ]
+        ),
+        "spectrum",
+    )
+    motion["spectrum"] = np.arange(NOISY_COUNT + pause)
+    spectra = (
+        gaussian_derivative(field, -6.0 * LINEWIDTH + TRAVEL * motion)
+        + gaussian_derivative(field, 0.0)
+        + gaussian_derivative(field, 6.0 * LINEWIDTH - TRAVEL * motion)
+    )
+    spectra.add_noise(lambda x: abs(x).max() / SNR)
+    return spectra
+
+
+def test_cumulant_rms_independent_of_pause_with_noise():
+    _, clean = spectral_transition(NOISY_COUNT)
+    # no noise to subtract from the reference
+    noise_free = cumulant_rms(clean, "motion", subtract_noise=False)[
+        "motion", -1
+    ].item()
+    np.random.seed(0)
+    noisy = {pause: paused_noisy_transition(pause) for pause in PAUSE_LENGTHS}
+    corrected = np.array(
+        [
+            cumulant_rms(noisy[p], "spectrum")["spectrum", -1].item()
+            for p in PAUSE_LENGTHS
+        ]
+    )
+    uncorrected = np.array(
+        [
+            cumulant_rms(noisy[p], "spectrum", subtract_noise=False)[
+                "spectrum", -1
+            ].item()
+            for p in PAUSE_LENGTHS
+        ]
+    )
+    # with the noise subtracted, the cumulant is the same however long the
+    # pause, and close to the noise-free value
+    np.testing.assert_allclose(corrected, corrected[0], rtol=0.03)
+    np.testing.assert_allclose(corrected, noise_free, rtol=0.06)
+    # without it, the cumulant grows with the number of spectra acquired
+    assert np.all(np.diff(uncorrected) > 0)
+    assert uncorrected[-1] > 3 * uncorrected[0]
+    assert uncorrected[0] > 3 * noise_free
