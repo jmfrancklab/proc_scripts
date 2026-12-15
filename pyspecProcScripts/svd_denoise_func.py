@@ -7,7 +7,7 @@ def svd_denoise(d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05):
 
     For the :math:`m\times n` matrix of spectra (:math:`\beta=m/n`, with
     :math:`m` and :math:`n` exchanged when :math:`m>n`), only the singular
-    values above the optimal hard threshold for white noise of standard
+    values at or above the optimal hard threshold for white noise of standard
     deviation :math:`\sigma` are kept (Gavish & Donoho, IEEE Trans. Inf.
     Theory 60, 5040 (2014)),
 
@@ -39,7 +39,8 @@ def svd_denoise(d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05):
     Returns
     =======
     denoised: nddata
-        The spectra, keeping only the :math:`r` components above threshold.
+        The spectra, keeping only the :math:`r` components at or above the
+        threshold.
     retained_noise: float
         The noise left in each denoised spectrum, :math:`r\sigma^2/n`, as a
         mean square over ``direct_dim``.
@@ -70,7 +71,7 @@ def svd_denoise(d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05):
     # stopped changing
     previous_r = None
     for _ in range(100):
-        kept = Sigma > threshold_per_sigma * sigma
+        kept = Sigma >= threshold_per_sigma * sigma
         r = kept.C.sum("SV").item()
         if r in (previous_r, min(m, n)):
             break
