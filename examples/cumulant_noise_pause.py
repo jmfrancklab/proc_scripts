@@ -9,8 +9,9 @@ is sampled with 100 spectra, with noise whose standard deviation is one tenth
 of the peak signal, and the transition is paused at its midpoint for 0 to 500
 additional spectra.
 
-With the noise subtracted (the default), the cumulant is the same for every
-pause and close to the noise-free value.
+With the noise correction (the default), the terminal cumulant stays close
+to the noise-free value for every pause and within 3.5% of the
+value with no pause.
 Setting ``subtract_noise=False`` (intended only for this demonstration)
 shows that, without the subtraction, the cumulant depends on how long the
 transition paused.

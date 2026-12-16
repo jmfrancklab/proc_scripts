@@ -3,8 +3,37 @@ import numpy as np
 from .svd_denoise_func import svd_denoise
 
 
+def _pooled_secants(spectra, axis):
+    ## Codex: rather than making an external private function, define internal to the function that uses it, where it is used, so that it's more legible
+    """Sum the flanking secants at every step along the acquisition axis."""
+    spectra = np.moveaxis(spectra, axis, 0)
+    # {{{ contract a sliding view against symmetric flanking windows
+    # Each window contains four earlier scans, the two scans of the step,
+    # and four later scans. Truncate both flanks equally at the boundaries.
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(spectra, [(4, 5), *([(0, 0)] * (spectra.ndim - 1))]), 10, axis=0
+    )
+    k = np.arange(len(spectra))
+    width = np.minimum(k, len(spectra) - 2 - k)
+    distance = np.array([4, 3, 2, 1, 0, 0, 1, 2, 3, 4])
+    weights = (distance <= width[:, None]) * np.array(
+        [-1, -1, -1, -1, 0, 0, 1, 1, 1, 1]
+    )
+    # At the two ends only the step itself is available. The extra last
+    # row keeps the nddata axis intact until the caller slices it off.
+    weights[[0, -2], 4:6] = [-1, 1]
+    direction = np.einsum("ij,i...j->i...", weights, windows)
+    # }}}
+    return np.moveaxis(direction, 0, axis)
+
+
 def cumulant_rms(
-    d, indirect_dim, direct_dim="$B_0$", noise_fraction=0.05, subtract_noise=True
+    d,
+    indirect_dim,
+    direct_dim="$B_0$",
+    noise_fraction=0.05,
+    subtract_noise=True,
+    quadrature_threshold=64,
 ):
     r"""Return the normalized cumulative RMS change along an indirect axis.
 
@@ -65,9 +94,9 @@ def cumulant_rms(
     First, :func:`svd_denoise` gives denoised spectra :math:`c_k`, which
     retain only the noise along the kept components, with energy
     :math:`E_{noise}` per spectrum.
-    Then, steps well above that noise
-    (:math:`\Delta_k^2>4\cdot 2N_k^2E_{noise}`, with :math:`N_k` the
-    normalization of :math:`c_k`) use
+    Then, steps with squared RMSD above ``quadrature_threshold`` times
+    the estimated noise term :math:`2N_k^2E_{noise}`, with :math:`N_k`
+    the normalization of :math:`c_k`, use
 
     .. math::
 
@@ -85,10 +114,13 @@ def cumulant_rms(
 
     .. math::
 
-      t_k = \hat{c}_{k+2}-\hat{c}_{k-1}.
+      t_k = \sum_{j=1}^{r_k}(\hat{c}_{k+1+j}-\hat{c}_{k-j}).
 
-    Since :math:`t_k` excludes the two spectra of the step, the noise in
-    the projection averages to zero.
+    The direction pools up to four spectra on each side of the step.
+    Near the ends, :math:`r_k` is the number of available pairs, and a step
+    with no pair uses its own direction. Pooling reduces uncertainty in
+    the direction. Excluding the two spectra of the step prevents
+    independent scan noise from systematically adding to the projection.
     The cumulant returned is then :math:`C'_i=\sum_{k=1}^{i}\Delta'_k`.
     See :ref:`sphx_glr_auto_examples_cumulant_noise_pause.py`.
 
@@ -105,26 +137,37 @@ def cumulant_rms(
         why the noise must be removed (without it, cumulants of the same
         transition differ depending on how many spectra were acquired);
         do not use it for analysis.
+    quadrature_threshold: float, default 64
+        Multiplier of the estimated squared noise for switching from
+        projection to quadrature. Must be at least 1. Use ``np.inf``
+        for projection at every step.
     """
     if subtract_noise:
+        if not quadrature_threshold >= 1:
+            raise ValueError("quadrature_threshold must be at least 1")
         d, E_noise = svd_denoise(d.real, indirect_dim, direct_dim, noise_fraction)
     spectrum_rms = (d.real**2).mean(direct_dim).run(np.sqrt)
     cumulant = d.real / spectrum_rms
     # pyspecdata's diff divides by the axis spacing, so use np.diff, whose
     # same-length wrapper generates a final point that we drop.
+    if subtract_noise:
+        projection = cumulant.C.run(_pooled_secants, indirect_dim)[indirect_dim, :-1]
     cumulant.run(np.diff, indirect_dim)
     cumulant = cumulant[indirect_dim, :-1]
     if subtract_noise:
         noise_term = 2 * E_noise / spectrum_rms[indirect_dim, :-1] ** 2
         # steps near the noise take the projection instead of the quadrature
         # result; .data because a mask along one axis is a plain array
-        near_noise = ((cumulant**2).mean(direct_dim) <= 4 * noise_term).data
-        # t_k: each step plus the steps on either side
-        projection = cumulant.C
-        projection[indirect_dim, 1:] += cumulant[indirect_dim, :-1]
-        projection[indirect_dim, :-1] += cumulant[indirect_dim, 1:]
+        if np.isinf(quadrature_threshold):
+            near_noise = np.ones(cumulant.shape[indirect_dim], dtype=bool)
+        else:
+            near_noise = (
+                (cumulant**2).mean(direct_dim) <= quadrature_threshold * noise_term
+            ).data
         projection = projection[indirect_dim, near_noise]
-        projection /= (projection**2).mean(direct_dim).run(np.sqrt)
+        direction_rms = (projection**2).mean(direct_dim).run(np.sqrt)
+        direction_rms[indirect_dim, direction_rms.data == 0] = 1
+        projection /= direction_rms
         projection *= cumulant[indirect_dim, near_noise]
         projection.mean(direct_dim)
     cumulant **= 2

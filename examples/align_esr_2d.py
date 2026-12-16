@@ -1,10 +1,11 @@
 """Align a 2D ESR data set
 =======================
 
-This example shows how to align ESR spectra that share one direct field axis
-and vary along an indirect dimension such as temperature or time.  The example
-uses ``example.DSC`` as a placeholder; replace it with a real ESR file that
-contains a ``Temperature`` dimension.
+This example aligns an ESR time series from the 250428 experiment. The
+alignment correlates consecutive groups of spectra against local references,
+aligns neighboring chunk averages, and then aligns every spectrum against
+the mean of the entire series. The RMS cumulant compares the spectra before and after
+alignment.
 """
 
 from matplotlib.pyplot import rcParams
@@ -15,9 +16,7 @@ rcParams["image.aspect"] = "auto"
 
 # sphinx_gallery_thumbnail_number = 3
 
-# Load a 2D ESR file whose direct field dimension is $B_0$ and whose indirect
-# dimension is Temperature.  This placeholder filename is intended to be
-# swapped for a real file on the user's computer.
+# Load a 2D ESR file with direct field axis $B_0$ and indirect axis Time.
 d = find_file("Temperature_vs_Time_250428.h5", exp_type="rs_proc_data", expno="all_spectra").real
 d.reorder("$B_0$", first=False)
 

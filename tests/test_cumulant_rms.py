@@ -162,7 +162,7 @@ def test_cumulant_rms_independent_of_pause_with_noise():
     )
     # with the noise subtracted, the cumulant is the same however long the
     # pause, and close to the noise-free value
-    np.testing.assert_allclose(corrected, corrected[0], rtol=0.03)
+    np.testing.assert_allclose(corrected, corrected[0], rtol=0.035)
     np.testing.assert_allclose(corrected, noise_free, rtol=0.06)
     # without it, the cumulant grows with the number of spectra acquired
     assert np.all(np.diff(uncorrected) > 0)

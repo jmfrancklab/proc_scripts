@@ -1,9 +1,9 @@
+from operator import index
+
 import numpy as np
 from numpy import pi
 import matplotlib.pyplot as plt
 from pyspecdata import nddata, pyspec_config
-
-from ..cumulant_rms_func import cumulant_rms
 
 _figure_mode_setting = pyspec_config.get_setting(
     "figures", section="mode", environ="pyspecdata_figures"
@@ -17,19 +17,24 @@ def calculate_esr_2d_shift(
     correlation_slice=None,
     zerofill_factor=200,
     ax=None,
+    reference=None,
 ):
-    """Calculate uncentered ESR shifts for one locally similar chunk.
+    """Calculate ESR shifts against the mean of the supplied spectra.
 
-    The caller is responsible for selecting a chunk where spectra have similar
-    lineshapes.  This routine calculates the correlation against the local
-    average spectrum, optionally plots that correlation on an existing Axes,
-    and returns uncentered shifts from the zero-filled correlation axis.
+    ``reference`` is only for internal reuse of this calculation, including
+    the recursive call with the computed mean. Leave it unset in direct calls.
     """
-    # The local average is used as the reference so that each chunk compares
-    # spectra only against nearby, similar lineshapes.
-    average_spectrum = d.C.mean(indirect_dim)
-    average_spectrum.ift(direct_dim)
-    average_spectrum.run(np.conj)
+    if reference is None:
+        return calculate_esr_2d_shift(
+            d,
+            indirect_dim,
+            direct_dim=direct_dim,
+            correlation_slice=correlation_slice,
+            zerofill_factor=zerofill_factor,
+            ax=ax,
+            reference=d.C.mean(indirect_dim),
+        )
+    average_spectrum = reference.C.ift(direct_dim).run(np.conj)
 
     # Zero fill only the correlation calculation.  This refines the shift grid
     # without changing the number of points in the aligned ESR spectra.
@@ -63,8 +68,9 @@ def align_esr_2d(
     direct_dim="$B_0$",
     correlation_slice=None,
     zerofill_factor=60,
-    n_chunks=12,
-    chunk_extender_frac=0.1,
+    n_chunks=None,
+    chunk_extender_frac=0,
+    spectra_per_chunk=120,
     fl=None,
 ):
     r"""Correlation-align a 2D ESR data set in place.
@@ -73,9 +79,11 @@ def align_esr_2d(
     field axis and the spectra are arranged along one indirect dimension, such
     as temperature or time.  Unlike :func:`align_esr`, this does not build a
     shared interpolation axis and does not apply any vertical scale matching.
-    It only removes resonator-frequency drift by aligning each trace to local
-    average spectra from regions with similar cumulant RMS values, then
-    subtracts the mean shift so the average field position is preserved.
+    First align spectra within consecutive chunks. Correlate the mean of
+    each aligned chunk with the mean of the preceding aligned chunk and
+    accumulate the relative shifts. Then align every spectrum against the
+    mean of the entire shifted series. Subtracting the mean shift preserves
+    the average field position.
 
     Parameters
     ==========
@@ -86,17 +94,19 @@ def align_esr_2d(
     direct_dim: str, default ``"$B_0$"``
         The ESR field dimension.
     correlation_slice: tuple default None
-        Optional range of direct-axis shifts over which to search for the
-        correlation maximum.
-    zerofill_factor: int default 200
+        Optional range of direct-axis shifts for the correlations.
+    zerofill_factor: int default 60
         Zero-filling factor used only while calculating the correlation
         function.  This gives a finer shift axis without changing the number
         of points in the final aligned spectrum.
-    n_chunks: int default 5
-        Number of cumulant-RMS chunks used for local correlation references.
-    chunk_extender_frac: float default 0.1
-        Fraction of a chunk width used to extend both chunk ends.  The default
-        gives 20% overlap between neighboring chunks.
+    spectra_per_chunk: int default 120
+        Number of consecutive spectra in each group before adding overlap.
+        The last group may be shorter.
+    n_chunks: int, optional
+        Override ``spectra_per_chunk`` with a fixed number of groups.
+    chunk_extender_frac: float default 0
+        Optional overlap, specified as the fraction of a chunk width added
+        at each end.
     fl: figlist_var default None
         If supplied, show diagnostic plots for the raw data, correlation
         chunks, and stitched ESR shift curve.
@@ -107,6 +117,30 @@ def align_esr_2d(
         The same object supplied as ``d``, baseline corrected, shifted in
         place, and converted to its real component.
     """
+    def apply_shifts(spectra, shifts):
+        spectra.ift(direct_dim)
+        spectra.data *= np.exp(
+            -2j * pi * spectra.fromaxis(direct_dim) * shifts
+        ).reorder(spectra.dimlabels).data
+        spectra.ft(direct_dim)
+        return spectra.run(np.real)
+
+    # codex: this is missing vim folding blocks to explain what the different sections of code do
+    n_indirect = d.shape[indirect_dim]
+    if n_chunks is None:
+        chunk_size = index(spectra_per_chunk)
+        if chunk_size < 1:
+            raise ValueError("spectra_per_chunk must be positive")
+        edges = np.r_[np.arange(0, n_indirect, chunk_size), n_indirect]
+        overlap = chunk_extender_frac * chunk_size
+    else:
+        n_chunks = min(index(n_chunks), n_indirect)
+        if n_chunks < 1:
+            raise ValueError("n_chunks must be positive")
+        edges = np.linspace(0, n_indirect, n_chunks + 1)
+        overlap = chunk_extender_frac * n_indirect / n_chunks
+    n_chunks = len(edges) - 1
+
     # Remove a simple right-edge baseline from each spectrum before alignment,
     # matching the lightweight baseline correction used by align_esr.
     if fl:
@@ -127,21 +161,7 @@ def align_esr_2d(
     d.data -= baseline.data.reshape(baseline_shape)
     d.set_ft_initial(direct_dim, "f")
 
-    # Use cumulant RMS to choose chunks that span similar amounts of spectral
-    # change, rather than simply equal numbers of indirect points.
     indirect_axis = d.getaxis(indirect_dim)
-    n_indirect = d.data.shape[d.dimlabels.index(indirect_dim)]
-    cumulant = cumulant_rms(d, indirect_dim, direct_dim)
-    # The noise-corrected cumulant can dip slightly where the spectrum does
-    # not change (projected steps average to zero there), but searchsorted
-    # below needs a non-decreasing array.
-    cumulant_data = np.maximum.accumulate(
-        np.clip(cumulant.data.real.ravel(), 0, None)
-    )
-    if cumulant_data[-1] == 0:
-        cumulant_data = np.linspace(0, 1, len(cumulant_data))
-    else:
-        cumulant_data /= cumulant_data[-1]
 
     if fl:
         n_rows = int(np.ceil(np.sqrt(n_chunks)))
@@ -157,22 +177,11 @@ def align_esr_2d(
     chunk_shift_plots = []
     shift_sum = np.zeros(n_indirect)
     shift_count = np.zeros(n_indirect)
+    previous_mean = None
+    chunk_offset = 0
     for j in range(n_chunks):
-        # The extender is divided by n_chunks, so the absolute overlap becomes
-        # smaller when fewer chunks are requested.
-        start_frac = float(j - chunk_extender_frac) / n_chunks
-        stop_frac = float(j + 1 + chunk_extender_frac) / n_chunks
-        start_frac = max(0, start_frac)
-        stop_frac = min(1, stop_frac)
-        if cumulant.data.size > 1:
-            start_idx = np.searchsorted(cumulant_data, start_frac, side="left")
-            stop_idx = np.searchsorted(cumulant_data, stop_frac, side="right")
-            stop_idx += 1
-        else:
-            start_idx = int(np.floor(start_frac * n_indirect))
-            stop_idx = int(np.ceil(stop_frac * n_indirect))
-        start_idx = max(0, min(start_idx, n_indirect - 1))
-        stop_idx = max(start_idx + 1, min(stop_idx, n_indirect))
+        start_idx = max(0, int(np.floor(edges[j] - overlap)))
+        stop_idx = min(n_indirect, int(np.ceil(edges[j + 1] + overlap)))
 
         this_chunk = d[indirect_dim, start_idx:stop_idx]
         this_shift = calculate_esr_2d_shift(
@@ -193,15 +202,22 @@ def align_esr_2d(
                 )
             )
 
-        # Align the uncentered chunk shifts to the already-stitched curve using
-        # their overlap, then accumulate and average all overlapped points.
-        overlap_mask = shift_count[start_idx:stop_idx] > 0
-        if np.any(overlap_mask):
-            stitched_so_far = shift_sum[start_idx:stop_idx][overlap_mask]
-            stitched_so_far /= shift_count[start_idx:stop_idx][overlap_mask]
-            this_shift.data -= np.mean(
-                this_shift.data[overlap_mask] - stitched_so_far
-            )
+        # {{{ correlate the internally aligned means of neighboring chunks
+        # Each pair gives a relative offset. Accumulate them to express the
+        # local shifts in one field frame before averaging the whole series.
+        this_mean = apply_shifts(this_chunk.C, this_shift).mean(indirect_dim)
+        if previous_mean is not None:
+            chunk_offset += calculate_esr_2d_shift(
+                this_mean,
+                indirect_dim,
+                direct_dim=direct_dim,
+                correlation_slice=correlation_slice,
+                zerofill_factor=zerofill_factor,
+                reference=previous_mean,
+            ).item()
+        previous_mean = this_mean
+        this_shift.data += chunk_offset
+        # }}}
         shift_sum[start_idx:stop_idx] += this_shift.data
         shift_count[start_idx:stop_idx] += 1
         chunk_shift_plots.append(this_shift.C)
@@ -219,6 +235,24 @@ def align_esr_2d(
 
     shifts = nddata(full_shift_data, [n_indirect], [indirect_dim])
     shifts.setaxis(indirect_dim, indirect_axis)
+
+    # {{{ align the original spectra to one full-series reference
+    # Evaluate the correlations in batches to bound the zero-filled FFT
+    # size. Every batch uses the same reference from the staged alignment.
+    reference = apply_shifts(d.C, shifts).mean(indirect_dim)
+    for j in range(0, n_indirect, 120):
+        batch = slice(j, j + 120)
+        shifts.data[batch] = calculate_esr_2d_shift(
+            d[indirect_dim, batch],
+            indirect_dim,
+            direct_dim=direct_dim,
+            correlation_slice=correlation_slice,
+            zerofill_factor=zerofill_factor,
+            reference=reference,
+        ).data
+    shifts.data -= shifts.data.mean()
+    # }}}
+
     d.set_prop("ESR_alignment_shifts", shifts)
     d.set_prop("ESR_alignment_direct_dim", direct_dim)
     d.set_prop("ESR_alignment_indirect_dim", indirect_dim)
@@ -238,32 +272,8 @@ def align_esr_2d(
             shifts.data,
             alpha=0.2,
             color="k",
-            label="stitched average",
+            label="global alignment",
         )
         plt.ylabel(direct_dim)
 
-    # Apply the shifts in place using the same Fourier phase-ramp convention
-    # as align_esr, then return to the direct domain and keep only real data.
-    d.ift(direct_dim)
-    direct_axis_shape = []
-    shift_shape = []
-    for this_dim in d.dimlabels:
-        if this_dim == direct_dim:
-            direct_axis_shape.append(d.data.shape[d.dimlabels.index(this_dim)])
-            shift_shape.append(1)
-        elif this_dim in shifts.dimlabels:
-            direct_axis_shape.append(1)
-            shift_shape.append(d.data.shape[d.dimlabels.index(this_dim)])
-        else:
-            direct_axis_shape.append(1)
-            shift_shape.append(1)
-    d.data *= np.exp(
-        -1j
-        * 2
-        * pi
-        * d.fromaxis(direct_dim).data.reshape(direct_axis_shape)
-        * shifts.data.reshape(shift_shape)
-    )
-    d.ft(direct_dim)
-    d.run(np.real)
-    return d
+    return apply_shifts(d, shifts)
