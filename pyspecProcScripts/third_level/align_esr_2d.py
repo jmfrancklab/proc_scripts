@@ -125,7 +125,7 @@ def align_esr_2d(
         spectra.ft(direct_dim)
         return spectra.run(np.real)
 
-    # codex: this is missing vim folding blocks to explain what the different sections of code do
+    # {{{ set chunk boundaries and any overlap in acquisition order
     n_indirect = d.shape[indirect_dim]
     if n_chunks is None:
         chunk_size = index(spectra_per_chunk)
@@ -140,7 +140,9 @@ def align_esr_2d(
         edges = np.linspace(0, n_indirect, n_chunks + 1)
         overlap = chunk_extender_frac * n_indirect / n_chunks
     n_chunks = len(edges) - 1
+    # }}}
 
+    # {{{ plot the raw series and prepare baseline-corrected spectra
     # Remove a simple right-edge baseline from each spectrum before alignment,
     # matching the lightweight baseline correction used by align_esr.
     if fl:
@@ -160,8 +162,11 @@ def align_esr_2d(
             baseline_shape.append(1)
     d.data -= baseline.data.reshape(baseline_shape)
     d.set_ft_initial(direct_dim, "f")
+    # }}}
 
     indirect_axis = d.getaxis(indirect_dim)
+
+    # {{{ allocate a diagnostic correlation panel for each chunk
 
     if fl:
         n_rows = int(np.ceil(np.sqrt(n_chunks)))
@@ -173,7 +178,9 @@ def align_esr_2d(
             fl.par_break()
     else:
         ax_array = [None] * n_chunks
+    # }}}
 
+    # {{{ align within chunks and accumulate shifts across adjacent chunks
     chunk_shift_plots = []
     shift_sum = np.zeros(n_indirect)
     shift_count = np.zeros(n_indirect)
@@ -221,7 +228,9 @@ def align_esr_2d(
         shift_sum[start_idx:stop_idx] += this_shift.data
         shift_count[start_idx:stop_idx] += 1
         chunk_shift_plots.append(this_shift.C)
+    # }}}
 
+    # {{{ finish the chunk plots and center the staged shifts
     if fl:
         for j in range(n_chunks, len(ax_array)):
             ax_array[j].axis("off")
@@ -235,6 +244,7 @@ def align_esr_2d(
 
     shifts = nddata(full_shift_data, [n_indirect], [indirect_dim])
     shifts.setaxis(indirect_dim, indirect_axis)
+    # }}}
 
     # {{{ align the original spectra to one full-series reference
     # Evaluate the correlations in batches to bound the zero-filled FFT
@@ -253,6 +263,7 @@ def align_esr_2d(
     shifts.data -= shifts.data.mean()
     # }}}
 
+    # {{{ record and plot shifts in the common field frame
     d.set_prop("ESR_alignment_shifts", shifts)
     d.set_prop("ESR_alignment_direct_dim", direct_dim)
     d.set_prop("ESR_alignment_indirect_dim", indirect_dim)
@@ -275,5 +286,6 @@ def align_esr_2d(
             label="global alignment",
         )
         plt.ylabel(direct_dim)
+    # }}}
 
     return apply_shifts(d, shifts)

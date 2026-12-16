@@ -3,30 +3,6 @@ import numpy as np
 from .svd_denoise_func import svd_denoise
 
 
-def _pooled_secants(spectra, axis):
-    ## Codex: rather than making an external private function, define internal to the function that uses it, where it is used, so that it's more legible
-    """Sum the flanking secants at every step along the acquisition axis."""
-    spectra = np.moveaxis(spectra, axis, 0)
-    # {{{ contract a sliding view against symmetric flanking windows
-    # Each window contains four earlier scans, the two scans of the step,
-    # and four later scans. Truncate both flanks equally at the boundaries.
-    windows = np.lib.stride_tricks.sliding_window_view(
-        np.pad(spectra, [(4, 5), *([(0, 0)] * (spectra.ndim - 1))]), 10, axis=0
-    )
-    k = np.arange(len(spectra))
-    width = np.minimum(k, len(spectra) - 2 - k)
-    distance = np.array([4, 3, 2, 1, 0, 0, 1, 2, 3, 4])
-    weights = (distance <= width[:, None]) * np.array(
-        [-1, -1, -1, -1, 0, 0, 1, 1, 1, 1]
-    )
-    # At the two ends only the step itself is available. The extra last
-    # row keeps the nddata axis intact until the caller slices it off.
-    weights[[0, -2], 4:6] = [-1, 1]
-    direction = np.einsum("ij,i...j->i...", weights, windows)
-    # }}}
-    return np.moveaxis(direction, 0, axis)
-
-
 def cumulant_rms(
     d,
     indirect_dim,
@@ -151,7 +127,29 @@ def cumulant_rms(
     # pyspecdata's diff divides by the axis spacing, so use np.diff, whose
     # same-length wrapper generates a final point that we drop.
     if subtract_noise:
-        projection = cumulant.C.run(_pooled_secants, indirect_dim)[indirect_dim, :-1]
+        def pooled_secants(spectra, axis):
+            """Sum the flanking secants at every step along the acquisition axis."""
+            spectra = np.moveaxis(spectra, axis, 0)
+            # {{{ contract a sliding view against symmetric flanking windows
+            # Each window contains four earlier scans, the two scans of the step,
+            # and four later scans. Truncate both flanks equally at the boundaries.
+            windows = np.lib.stride_tricks.sliding_window_view(
+                np.pad(spectra, [(4, 5), *([(0, 0)] * (spectra.ndim - 1))]), 10, axis=0
+            )
+            k = np.arange(len(spectra))
+            width = np.minimum(k, len(spectra) - 2 - k)
+            distance = np.array([4, 3, 2, 1, 0, 0, 1, 2, 3, 4])
+            weights = (distance <= width[:, None]) * np.array(
+                [-1, -1, -1, -1, 0, 0, 1, 1, 1, 1]
+            )
+            # At the two ends only the step itself is available. The extra last
+            # row keeps the nddata axis intact until the caller slices it off.
+            weights[[0, -2], 4:6] = [-1, 1]
+            direction = np.einsum("ij,i...j->i...", weights, windows)
+            # }}}
+            return np.moveaxis(direction, 0, axis)
+
+        projection = cumulant.C.run(pooled_secants, indirect_dim)[indirect_dim, :-1]
     cumulant.run(np.diff, indirect_dim)
     cumulant = cumulant[indirect_dim, :-1]
     if subtract_noise:
